@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-release=6.12.18-voidpi5test
+release=7.3.6-voidpi5test
 bundle=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 action=${1:-stage}
 boot=${2:-/boot}
@@ -28,7 +28,13 @@ replace_config() {
 case "$action" in
     stage)
         [ ! -e "$state" ] || fail "Boot staging directory already exists: $state"
-        if grep -Eiq '^[[:space:]]*(include[[:space:]]|os_prefix[[:space:]]*=|overlay_prefix[[:space:]]*=|device_tree[[:space:]]*=)' "$config"; then
+        base_config=$config
+        previous_state=$boot/6.12.18-voidpi5test
+        if [ -f "$previous_state/config.original" ] &&
+            cmp -s "$config" "$previous_state/config.test"; then
+            base_config=$previous_state/config.original
+        fi
+        if grep -Eiq '^[[:space:]]*(include[[:space:]]|os_prefix[[:space:]]*=|overlay_prefix[[:space:]]*=|device_tree[[:space:]]*=)' "$base_config"; then
             fail "Custom boot paths or includes found. See OFFLINE.md for manual staging."
         fi
         (cd "$bundle" && sha256sum -c SHA256SUMS)
@@ -37,7 +43,7 @@ case "$action" in
         if ! command -v dracut >/dev/null || ! command -v depmod >/dev/null; then
             xbps-install -i --repository="$bundle/initramfs-dependencies" dracut kmod
         fi
-        xbps-install -i --repository="$bundle/repository" rpi5-kernel-test
+        xbps-install -i --repository="$bundle/repository" rpi5-kernel-test736
         depmod "$release"
 
         temporary=$(mktemp -d "$boot/voidpi5-stage.XXXXXX")
@@ -49,7 +55,7 @@ case "$action" in
         cp -- "$config" "$temporary/config.original"
         {
             printf '[all]\noverlay_prefix=%s/overlays/\n' "$release"
-            awk 'tolower($0) !~ /^[[:space:]]*(kernel[[:space:]]*=|auto_initramfs[[:space:]]*=|initramfs[[:space:]]+)/ { print }' "$config"
+            awk 'tolower($0) !~ /^[[:space:]]*(kernel[[:space:]]*=|auto_initramfs[[:space:]]*=|initramfs[[:space:]]+)/ { print }' "$base_config"
             printf '\n[all]\narm_64bit=1\nkernel=%s/kernel.img\n' "$release"
             printf 'device_tree=%s/bcm2712-rpi-5-b.dtb\n' "$release"
             printf 'auto_initramfs=0\ninitramfs %s/initramfs.img followkernel\n' "$release"

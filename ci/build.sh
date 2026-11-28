@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-commit=9e61a31dd4b1f2c4a7112c71320781c32673cc52
-archive_sha=57e1dd07ae7deff9878dea321405315f1da3651bcb757b9bc55619d566108ffc
-version=6.12.18
+commit=85ff281d538021559342e0593dc68c4a8c83d6ac
+archive_sha=f838bf72dd11cf51b58b0b48657744020a71a6e460fcccb2041c9c1c2339acf7
+version=7.3.6
 release=$version-voidpi5test
 arch=$(xbps-uhelper arch)
 case "$arch" in
@@ -103,13 +103,13 @@ make -C "$header_tree" M="$work/smoke" modules
 test -s "$work/smoke/smoke.ko"
 
 cd "$repo"
-xbps-create -A "$arch" -n "rpi5-kernel-test-${version}_1" \
-    -s 'Raspberry Pi 5 test kernel 6.12.18' "$kernel"
-xbps-create -A "$arch" -n "rpi5-kernel-test-headers-${version}_1" \
-    -s 'External module headers for Raspberry Pi 5 test kernel 6.12.18' "$headers"
+xbps-create -A "$arch" -n "rpi5-kernel-test736-${version}_1" \
+    -s 'Raspberry Pi 5 test kernel 7.3.6' "$kernel"
+xbps-create -A "$arch" -n "rpi5-kernel-test736-headers-${version}_1" \
+    -s 'External module headers for Raspberry Pi 5 test kernel 7.3.6' "$headers"
 xbps-rindex -a ./*.xbps
-xbps-query -i -R --repository="$repo" -p pkgver rpi5-kernel-test
-xbps-query -i -R --repository="$repo" -p pkgver rpi5-kernel-test-headers
+xbps-query -i -R --repository="$repo" -p pkgver rpi5-kernel-test736
+xbps-query -i -R --repository="$repo" -p pkgver rpi5-kernel-test736-headers
 
 install -m755 /ci/install-on-pi.sh "$bundle/"
 install -m644 /ci/OFFLINE.md "$bundle/"
