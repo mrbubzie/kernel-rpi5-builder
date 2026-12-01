@@ -1,37 +1,314 @@
-name: Build Void Pi 5 kernel 7.3.6
+name: Build Arch Linux ARM Pi 5 kernel 7.3.7
 
 on:
   workflow_dispatch:
-    inputs:
-      libc:
-        description: "Pi userspace (aarch64 = glibc, aarch64-musl = musl)"
-        type: choice
-        default: glibc
-        options: [glibc, musl]
 
 permissions:
   contents: read
 
+env:
+  KERNEL_VERSION: "7.3.7"
+  KERNEL_BRANCH: "rpi-7.3.y"
+
 jobs:
   build:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    timeout-minutes: 360
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Compile and package in Void Linux
-        env:
-          VOID_LIBC: ${{ inputs.libc }}
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify ARM64 runner
         run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            curl \
+            git \
+            libarchive-tools \
+            zstd
+
+      - name: Prepare Arch Linux ARM container
+        run: |
+          set -euo pipefail
+
+          curl -fL --retry 5 \
+            https://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz \
+            -o archlinuxarm.tar.gz
+
+          docker import archlinuxarm.tar.gz \
+            archlinuxarm-builder:latest
+
+          rm archlinuxarm.tar.gz
+
+      - name: Download Raspberry Pi kernel
+        run: |
+          set -euo pipefail
+
+          git clone \
+            --branch "${KERNEL_BRANCH}" \
+            --single-branch \
+            https://github.com/raspberrypi/linux.git \
+            kernel
+
+          cd kernel
+
+          version="$(make -s kernelversion)"
+
+          if [ "$version" != "$KERNEL_VERSION" ]; then
+            echo "Branch reports $version"
+            echo "Searching history for $KERNEL_VERSION"
+
+            found=0
+
+            while read -r commit; do
+              git checkout --quiet "$commit"
+
+              if [ "$(make -s kernelversion)" = "$KERNEL_VERSION" ]; then
+                found=1
+                break
+              fi
+            done < <(git log --format=%H -- Makefile)
+
+            if [ "$found" != 1 ]; then
+              echo "ERROR: Linux $KERNEL_VERSION not found"
+              exit 1
+            fi
+          fi
+
+          test "$(make -s kernelversion)" = "$KERNEL_VERSION"
+
+          git rev-parse HEAD | tee ../kernel-commit.txt
+
+      - name: Generate Arch PKGBUILD
+        run: |
+          set -euo pipefail
+
+          cat > PKGBUILD <<'EOF'
+          pkgbase=linux-rpi5-test
+          pkgname=(
+            linux-rpi5-test
+            linux-rpi5-test-headers
+          )
+          pkgver=7.3.7
+          pkgrel=1
+          arch=('aarch64')
+          url='https://github.com/raspberrypi/linux'
+          license=('GPL-2.0-only')
+          options=('!strip' '!debug')
+
+          makedepends=(
+            'base-devel'
+            'bc'
+            'bison'
+            'flex'
+            'openssl'
+            'libelf'
+            'pahole'
+            'python'
+            'perl'
+            'cpio'
+            'kmod'
+          )
+
+          prepare() {
+            cd "$startdir/kernel"
+
+            make ARCH=arm64 bcm2712_defconfig
+
+            scripts/config --set-str LOCALVERSION "-archrpi5"
+            scripts/config --disable LOCALVERSION_AUTO
+
+            scripts/config --disable ARM64_4K_PAGES
+            scripts/config --disable ARM64_64K_PAGES
+            scripts/config --enable ARM64_16K_PAGES
+
+            scripts/config --enable MODULES
+            scripts/config --enable BLK_DEV_INITRD
+            scripts/config --enable IKCONFIG
+            scripts/config --enable IKCONFIG_PROC
+            scripts/config --enable BTRFS_FS
+            scripts/config --enable EXT4_FS
+            scripts/config --enable BLUETOOTH
+            scripts/config --enable BT_HCIUART
+            scripts/config --enable BT_HCIUART_BCM
+            scripts/config --enable BRCMFMAC
+
+            make ARCH=arm64 olddefconfig
+
+            grep -q '^CONFIG_ARM64_16K_PAGES=y' .config
+
+            test "$(make -s kernelversion)" = "$pkgver"
+          }
+
+          build() {
+            cd "$startdir/kernel"
+
+            make ARCH=arm64 \
+              -j"$(nproc)" \
+              Image modules dtbs
+
+            make -s kernelrelease
+          }
+
+          package_linux-rpi5-test() {
+            pkgdesc="Linux 7.3.7 kernel for Raspberry Pi 5"
+            depends=('kmod')
+
+            cd "$startdir/kernel"
+
+            local release
+            release="$(make -s kernelrelease)"
+
+            make ARCH=arm64 \
+              INSTALL_MOD_PATH="$pkgdir/usr" \
+              DEPMOD=/bin/true \
+              modules_install
+
+            rm -f \
+              "$pkgdir/usr/lib/modules/$release/build" \
+              "$pkgdir/usr/lib/modules/$release/source"
+
+            install -Dm644 arch/arm64/boot/Image \
+              "$pkgdir/usr/lib/modules/$release/vmlinuz"
+
+            install -Dm644 arch/arm64/boot/Image \
+              "$pkgdir/boot/kernel_2712-test.img"
+
+            install -Dm644 System.map \
+              "$pkgdir/usr/lib/modules/$release/System.map"
+
+            install -Dm644 .config \
+              "$pkgdir/usr/lib/modules/$release/config"
+
+            echo "$pkgbase" > \
+              "$pkgdir/usr/lib/modules/$release/pkgbase"
+
+            local dtbdir
+            dtbdir="$pkgdir/usr/lib/modules/$release/dtbs"
+
+            mkdir -p "$dtbdir"
+
+            make ARCH=arm64 \
+              INSTALL_DTBS_PATH="$dtbdir" \
+              dtbs_install
+
+            install -d \
+              "$pkgdir/boot/rpi5-test-dtbs"
+
+            cp -a "$dtbdir/." \
+              "$pkgdir/boot/rpi5-test-dtbs/"
+          }
+
+          package_linux-rpi5-test-headers() {
+            pkgdesc="Headers for Linux 7.3.7 Raspberry Pi 5"
+            depends=('linux-rpi5-test')
+
+            cd "$startdir/kernel"
+
+            local release
+            release="$(make -s kernelrelease)"
+
+            local builddir
+            builddir="$pkgdir/usr/lib/modules/$release/build"
+
+            mkdir -p "$builddir"
+
+            cp -a . "$builddir/"
+
+            rm -rf "$builddir/.git"
+
+            find "$builddir" \
+              -type f \
+              -name '*.o' \
+              -delete
+
+            find "$builddir" \
+              -type f \
+              -name '*.ko' \
+              -delete
+
+            mkdir -p "$pkgdir/usr/src"
+
+            ln -s \
+              "../lib/modules/$release/build" \
+              "$pkgdir/usr/src/linux-rpi5-test"
+          }
+          EOF
+
+      - name: Build Arch Linux ARM packages
+        run: |
+          set -euo pipefail
+
           mkdir -p output
-          docker run --rm --platform linux/arm64 \
-            --mount "type=bind,source=$PWD/ci,target=/ci,readonly" \
-            --mount "type=bind,source=$PWD/output,target=/output" \
-            "ghcr.io/void-linux/void-${VOID_LIBC}-full:latest" \
-            /bin/sh -ec 'xbps-install -Sy bash && exec bash /ci/build.sh'
-      - name: Upload offline bundle
+
+          docker run --rm \
+            --platform linux/arm64 \
+            -v "$PWD:/workspace" \
+            archlinuxarm-builder:latest \
+            /bin/bash -s <<'CONTAINER'
+          set -euo pipefail
+
+          pacman-key --init
+          pacman-key --populate archlinuxarm
+
+          pacman -Syu --noconfirm
+
+          pacman -S --needed --noconfirm \
+            base-devel \
+            git \
+            bc \
+            bison \
+            flex \
+            openssl \
+            libelf \
+            pahole \
+            python \
+            perl \
+            cpio \
+            kmod \
+            rsync \
+            zstd
+
+          useradd -m builder
+
+          mkdir -p /home/builder/work
+          cp -a /workspace/kernel /home/builder/work/
+          cp /workspace/PKGBUILD /home/builder/work/
+
+          chown -R builder:builder /home/builder/work
+
+          cd /home/builder/work
+
+          runuser -u builder -- \
+            makepkg --noconfirm --clean
+
+          cp ./*.pkg.tar.zst /workspace/output/
+          CONTAINER
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+
+          cp kernel-commit.txt output/
+          cp PKGBUILD output/
+
+          cd output
+
+          sha256sum *.pkg.tar.zst > SHA256SUMS
+
+          ls -lh
+
+      - name: Upload Arch kernel packages
         uses: actions/upload-artifact@v4
         with:
-          name: void-pi5-7.3.6-${{ inputs.libc }}-offline
-          path: output/void-pi5-7.3.6-*.tar.gz
-          if-no-files-found: error
+          name: arch-rpi5-kernel-7.3.7-aarch64
+          path: output/
           compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
